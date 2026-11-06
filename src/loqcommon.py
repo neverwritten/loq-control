@@ -178,6 +178,21 @@ def rapl_limits(domain):
 # loqd keeps it current; every PL1 write goes through set_rapl and respects it.
 guest_pl1_cap = None
 
+# Bounds on a VM-requested PL1 ceiling. The guest writes a raw u32 mW into
+# /dev/shm/loq-npcf-cpl (through isa-batmon) and nothing on that path is
+# authenticated, so the value has to be treated as untrusted input to a host
+# power control. Enforce the bounds at the read site, so every caller sees a
+# sanitized number:
+#   - Values below GUEST_PL1_MIN_W are treated as "no request" (returns None);
+#     a 1 mW request would otherwise effectively disable the host CPU.
+#   - Values above GUEST_PL1_MAX_W are clamped; the host's native PL1 is the
+#     real ceiling, and letting a large number through would let a VM raise
+#     the apparent cap past anything plausible on this part.
+# Lenovo LOQ 15IRX9 (i7-13650HX) ships with PL1 around 55 W; 5..120 W covers
+# every stock and OEM-override value this chassis uses.
+GUEST_PL1_MIN_W = 5
+GUEST_PL1_MAX_W = 120
+
 
 def set_rapl(domain, pl1_uw, pl2_uw):
     if guest_pl1_cap is not None:
@@ -213,7 +228,15 @@ def guest_cpu_limit(path=GUEST_CPL_FILE):
     if len(data) != 4:
         return None
     mw = int.from_bytes(data, "little")
-    return mw / 1000 if mw else None
+    if not mw:
+        return None
+    watts = mw / 1000
+    # Untrusted input; sanitize before it reaches set_rapl().
+    if watts < GUEST_PL1_MIN_W:
+        return None
+    if watts > GUEST_PL1_MAX_W:
+        watts = GUEST_PL1_MAX_W
+    return watts
 
 
 
