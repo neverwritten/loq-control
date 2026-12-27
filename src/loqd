@@ -301,9 +301,11 @@ def main():
     poller.register(f.fileno(), select.POLLPRI | select.POLLERR)
     cfg_mtime = os.path.getmtime(lc.CONFIG) if os.path.exists(lc.CONFIG) else 0
     cfg = lc.load_config()
-    stop_thermald()
     dtt = loqdtt.DttEngine(log)
-    dtt.load()
+    if dtt.load():
+        stop_thermald()
+    else:
+        log("dtt: unavailable; keeping thermald.service running as fallback")
     guest = GuestLimit()
     auto = AutoMode()
     source = lc.power_source()
