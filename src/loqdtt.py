@@ -306,6 +306,7 @@ class DttEngine:
         self.power = None
 
     def load(self):
+        self.error = None
         try:
             self.gddv, self.dev = Gddv.load()
             if not self.gddv:
@@ -316,6 +317,7 @@ class DttEngine:
             self.gddv = None
             self.error = "could not parse DTT tables: %s" % e
         if self.error:
+            self.gddv = None
             self.log("dtt: %s" % self.error)
         else:
             self.log("dtt: %d targets, %d condition sets, PSVTs: %s" % (

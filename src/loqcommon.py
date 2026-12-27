@@ -1,4 +1,5 @@
 import fcntl
+import functools
 import glob
 import json
 import os
@@ -95,6 +96,15 @@ def set_profile(name):
     write(profile_path(), name)
 
 
+@functools.lru_cache(maxsize=1)
+def is_83gs():
+    # Mirror the kernel's DMI_MATCH: vendor LENOVO, product 83GS, BIOS NECN.
+    vendor = read("/sys/class/dmi/id/sys_vendor", "") or ""
+    product = read("/sys/class/dmi/id/product_name", "") or ""
+    bios = read("/sys/class/dmi/id/bios_version", "") or ""
+    return "LENOVO" in vendor and "83GS" in product and "NECN" in bios
+
+
 def hwmon(name):
     for d in glob.glob("/sys/class/hwmon/hwmon*"):
         if read(os.path.join(d, "name")) == name:
@@ -141,6 +151,8 @@ def validate_curve(points):
         if max(r1, r2) < pr:
             return "Point %d: speed must not decrease" % (i + 1)
         pc, pr = cpu, max(r1, r2)
+    if not any(r1 >= 100 or r2 >= 100 for _, _, r1, r2 in points):
+        return "The curve cannot be all 0 RPM"
     return None
 
 

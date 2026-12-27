@@ -33,7 +33,20 @@ SERIES = {
 
 PRESET_T = [45, 55, 62, 68, 74, 80, 85, 90, 95, 100]
 PRESET_G = [45, 52, 58, 64, 70, 75, 79, 83, 87, 90]
+SILENT_POINTS = [
+    [60, 55, 0, 0],
+    [66, 60, 2000, 2000],
+    [72, 65, 2600, 2600],
+    [78, 70, 3200, 3200],
+    [83, 74, 3800, 3800],
+    [88, 78, 4400, 4400],
+    [92, 82, 5000, 5000],
+    [95, 85, 5400, 5400],
+    [98, 87, 5800, 5800],
+    [100, 90, 5800, 5800],
+]
 PRESETS = {
+    "Silent": None,
     "Quiet": [0, 1600, 2000, 2400, 2800, 3200, 3600, 4000, 4300, 4500],
     "Cool": [0, 2400, 2900, 3400, 3900, 4400, 4900, 5300, 5600, 5800],
     "Maximum": [0, 5800, 5800, 5800, 5800, 5800, 5800, 5800, 5800, 5800],
@@ -43,13 +56,16 @@ AUTO = "auto"
 
 
 def preset_points(name):
+    if name == "Silent":
+        return [list(p) for p in SILENT_POINTS]
     return [[PRESET_T[i], PRESET_G[i], r, r] for i, r in enumerate(PRESETS[name])]
 
 
 def modes():
-    """The modes the app offers: Auto, then every firmware mode but Custom."""
+    """The modes the app offers: Auto, then supported firmware modes."""
+    allow_custom = lc.is_83gs()
     return [(AUTO, "Auto")] + [(c, lc.PROFILE_LABELS.get(c, c.title()))
-                               for c in lc.profile_choices() if c != "custom"]
+                               for c in lc.profile_choices() if allow_custom or c != "custom"]
 
 
 def retry(fn, *a):
@@ -434,7 +450,13 @@ class Overview:
             text = ("Auto · boosting in %s — fans unlocked to full speed until things cool down" % label if boost else
                     "Auto · %s — moves to Extreme on its own when the machine stays hot" % label)
         elif s["profile"] == "custom":
-            text = "Custom mode, set outside the app"
+            if lc.is_83gs():
+                curve_on = bool(s["cfg"].get("curves", {}).get("custom", {}).get("enabled"))
+                text = ("Custom · custom fan curve active (0 RPM idle up to 5800 RPM)"
+                        if curve_on else
+                        "Custom · custom fan curve disabled — switch to another power mode for firmware fan control")
+            else:
+                text = "Custom mode, set outside the app"
         else:
             text = "%s, chosen by hand" % label
         if st.get("guest_cpu_limit"):
@@ -458,8 +480,14 @@ class Overview:
 class FanPage:
     def __init__(self, win):
         self.win = win
-        self.widget, lay = page("Fans", "Each mode keeps its own curve in the embedded controller. Drag the points; "
-                                        "the dotted line is the firmware's curve.")
+        subtitle = (
+            "On LOQ 15IAX9 (NECN), custom fan curves only apply in Custom mode (including 0 RPM at idle). "
+            "Drag the points and click Apply; switching to another power mode returns to firmware fan control."
+            if lc.is_83gs() else
+            "Each mode keeps its own curve in the embedded controller. Drag the points; "
+            "the dotted line is the firmware's curve."
+        )
+        self.widget, lay = page("Fans", subtitle)
         top = QHBoxLayout()
         top.setSpacing(12)
         self.combo = QComboBox()
@@ -476,7 +504,8 @@ class FanPage:
         lay.addWidget(card(self.editor, (8, 10, 8, 4))[0])
         pre = QHBoxLayout()
         pre.setSpacing(8)
-        for name in ["Firmware"] + list(PRESETS):
+        names = ([] if lc.is_83gs() else ["Firmware"]) + list(PRESETS)
+        for name in names:
             b = QPushButton(name)
             b.setObjectName("chip")
             b.setCursor(Qt.PointingHandCursor)
@@ -495,7 +524,12 @@ class FanPage:
         cur = lc.get_profile()
         self.combo.blockSignals(True)
         self.combo.clear()
-        for key, label in modes()[1:]:
+        if lc.is_83gs():
+            # The EC3 table is shared and only takes effect in Custom mode.
+            items = [(k, lbl) for k, lbl in modes()[1:] if k == "custom"]
+        else:
+            items = modes()[1:]
+        for key, label in items:
             self.combo.addItem(label, key)
         self.combo.setCurrentIndex(max(self.combo.findData(cur), 0))
         self.combo.blockSignals(False)
@@ -505,12 +539,17 @@ class FanPage:
         return self.combo.currentData()
 
     def firmware_curve(self, prof):
+        # On 83GS the shared EC3 table holds no readable per-mode firmware curve.
+        if lc.is_83gs():
+            return None
         fw = lc.load_firmware_curves().get(prof)
-        if fw:
+        if fw and any(p[2] or p[3] for p in fw):
             return fw
         entry = self.win.cfg.get("curves", {}).get(prof, {})
         if prof == lc.get_profile() and not entry.get("enabled"):
-            return lc.read_curve()
+            cur = lc.read_curve()
+            if cur and any(p[2] or p[3] for p in cur):
+                return cur
         return None
 
     def load(self):
@@ -520,10 +559,16 @@ class FanPage:
         entry = self.win.cfg.get("curves", {}).get(prof)
         fw = self.firmware_curve(prof)
         self.editor.ref = fw
-        pts = entry["points"] if entry and entry.get("points") else (fw or lc.read_curve())
+        if entry and entry.get("points"):
+            pts = entry["points"]
+        elif lc.is_83gs():
+            pts = preset_points("Silent")
+        else:
+            pts = fw or lc.read_curve()
+        if not pts or not any(p[2] or p[3] for p in pts):
+            pts = preset_points("Silent")
         self.enabled.setChecked(bool(entry and entry.get("enabled")))
-        if pts:
-            self.editor.set_points(pts)
+        self.editor.set_points(pts)
 
     def preset(self, name):
         if name == "Firmware":
@@ -544,9 +589,26 @@ class FanPage:
             QMessageBox.warning(self.widget, "Invalid curve", err)
             return
         prof, on = self.profile(), self.enabled.isChecked()
+        if not prof:
+            return
         self.win.edit_cfg(lambda c: c.setdefault("curves", {}).__setitem__(prof, {"enabled": on, "points": pts}))
         if prof != lc.get_profile():
-            self.win.status("Saved — it applies when %s is active" % self.combo.currentText())
+            if on:
+                self.win.status("Saved — it applies when %s is active" % self.combo.currentText())
+            else:
+                self.win.status("Saved — disabled for %s" % self.combo.currentText())
+            return
+        if lc.is_83gs():
+            if not on:
+                self.win.status(
+                    "Saved — switch to another power mode for firmware fan control "
+                    "(the EC keeps its current Custom table until reboot)")
+                return
+            try:
+                retry(lc.write_curve, pts)
+                self.win.status("Fan curve applied")
+            except OSError as e:
+                QMessageBox.warning(self.widget, "Fan curve rejected", str(e))
             return
         target = pts if on else self.firmware_curve(prof)
         if not target:
@@ -941,7 +1003,7 @@ class Window(QMainWindow):
             "pl1": v / 1e6 if v else None,
         }
         if prof != self.known_profile:
-            if self.known_profile is not None:
+            if self.known_profile is not None and not lc.is_83gs():
                 i = self.fans.combo.findData(prof)
                 if i >= 0:
                     self.fans.combo.setCurrentIndex(i)

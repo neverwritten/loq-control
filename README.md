@@ -1,13 +1,14 @@
 # LOQ Control
 
-Fan curve, power limit and device control for the **Lenovo LOQ 15IRX9** (BIOS `NECN`) on Linux, in one app.
+Fan curve, power limit and device control for the **Lenovo LOQ 15IRX9** and **LOQ 15IAX9 (83GS)** (BIOS `NECN`) on Linux, in one app.
 
 - **Auto mode** (default), like Lenovo Vantage's: stays in Balanced, where the EC keeps the fans quiet and capped
   at about 4000 RPM, moves to Extreme when the CPU or GPU stays hot (fans up to 5800 RPM, higher limits), and
   drops back once things cool down. Picking a mode by hand, in the app or with Fn+Q, turns Auto off.
 - **Overview**: power mode, CPU/GPU temperature, fan speed, CPU power, live charts.
 - **Fans**: per-mode fan curve editor (drag the points) with presets. The firmware resets the curve on every mode
-  change; `loqd` puts yours back.
+  change; `loqd` puts yours back. On the LOQ 15IAX9 (`83GS`), the EC has one shared curve table that only applies
+  in **Custom** mode; switching to another power mode returns to firmware fan control.
 - **Device**: battery conservation, rapid charge, Fn lock, Windows key, touchpad, display overdrive, G-Sync,
   camera, keyboard backlight and lighting.
 - **Lenovo DTT**, always on: a port of the adaptive engine of Intel's thermald built into `loqd`. It parses the
@@ -51,6 +52,8 @@ The driver is based on [LenovoLegionLinux](https://github.com/johnfanv2/LenovoLe
 - Creates its own platform device bound to the EC's ACPI node, because `acpi-ec` now owns `PNP0C09:00`.
 - New `fancurve` sysfs file: reads and writes the whole 10-point curve atomically
   (`cpu_temp gpu_temp fan1_rpm fan2_rpm` per line), validated before it reaches the EC.
+- Adds the LOQ 15IAX9 (`83GS`) EC3 table at `0xCF00..0xCFAF`, committed through `0xCFB6` (backported from
+  LenovoLegionLinux commit `509042066a`); the 15IRX9 (`83DV`) register layout is unchanged.
 - Fan-curve writes return real errors instead of reporting success, and are verified by read-back.
 
 ## License

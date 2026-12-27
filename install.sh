@@ -2,13 +2,24 @@
 set -e
 [ "$(id -u)" = 0 ] || exec pkexec "$(readlink -f "$0")" "$@"
 cd "$(dirname "$(readlink -f "$0")")"
-V=1.1
+V=1.2
 
-for old in $(dkms status 2>/dev/null | awk -F'[/,:]' '/^lenovolegionlinux\//{print $2}' | sort -u); do
-	dkms remove -m lenovolegionlinux -v "$old" --all || true
+if command -v rpm >/dev/null 2>&1 && rpm -q dkms-LenovoLegionLinux >/dev/null 2>&1; then
+	echo "ERROR: dkms-LenovoLegionLinux RPM is still installed. Remove it first with:" >&2
+	echo "  sudo dnf remove dkms-LenovoLegionLinux" >&2
+	exit 1
+fi
+
+dkms status 2>/dev/null | awk -F'[/,: ]+' 'tolower($1) == "lenovolegionlinux" && $2 != "" {print $1, $2}' | sort -u |
+while read -r mod ver; do
+	dkms remove -m "$mod" -v "$ver" --all || true
 done
-for o in $(dkms status 2>/dev/null | awk -F"[/,:]" "/^loq-legion\//{print \$2}" | sort -u); do dkms remove -m loq-legion -v "$o" --all; done >/dev/null 2>&1 || true
-rm -rf /usr/src/loq-legion-$V
+dkms status 2>/dev/null | awk -F'[/,: ]+' '$1 == "loq-legion" && $2 ~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/ && $2 !~ /\.\./ {print $2}' | sort -u |
+while read -r ver; do
+	dkms remove -m loq-legion -v "$ver" --all >/dev/null 2>&1 || true
+	rm -rf "/usr/src/loq-legion-$ver"
+done
+rm -rf "/usr/src/loq-legion-$V"
 install -d /usr/src/loq-legion-$V
 install -m644 driver/legion-laptop.c driver/Makefile driver/dkms.conf /usr/src/loq-legion-$V/
 dkms add -m loq-legion -v $V
