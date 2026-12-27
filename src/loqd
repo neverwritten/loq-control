@@ -53,19 +53,22 @@ def wait_for_hardware(timeout=30):
 
 
 def capture_firmware_curve(profile):
-    if not profile:
+    if not profile or lc.is_83gs():
+        # 83GS has a single shared EC3 table and no per-mode firmware curves.
         return
     curves = lc.load_firmware_curves()
     if profile in curves:
         return
     pts = lc.read_curve()
-    if pts:
+    if pts and any(p[2] or p[3] for p in pts):
         curves[profile] = pts
         lc.save_json(lc.FIRMWARE_CURVES, curves)
         log("captured firmware curve for %s" % profile)
 
 
 def apply_curve(cfg, profile):
+    if lc.is_83gs() and profile != "custom":
+        return
     entry = cfg.get("curves", {}).get(profile)
     if not entry or not entry.get("enabled"):
         return
