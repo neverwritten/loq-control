@@ -226,6 +226,12 @@ struct model_config {
 
 	phys_addr_t ramio_physical_start;
 	size_t ramio_size;
+	/*
+	 * EC3: shared table at 0xCF00..0xCFAF (10 points x 6 bytes: CPU
+	 * 0xCF00..0xCF38, GPU 0xCF3C..0xCF74, VRM 0xCF78..0xCFAF),
+	 * committed via 0xCFB6 |= (1 << 4).
+	 */
+	bool ec3_cmdr_table;
 };
 
 /* =================================== */
@@ -398,6 +404,40 @@ static const struct ec_register_offsets ec_register_offsets_loq_v0 = {
 	.EXT_FAN2_TARGET_RPM = 0xC5a0, // not found yet
 	.EXT_MAXIMUMFANSPEED = 0xC5a0, // not found yet
 	.EXT_WHITE_KEYBOARD_BACKLIGHT = 0xC5a0 // not found yet
+};
+
+// LOQ 15IAX9 (83GS) EC3 shared table (from LenovoLegionLinux commit 509042066a)
+static const struct ec_register_offsets ec_register_offsets_loq_83gs = {
+	.ECHIPID1 = 0x2000,
+	.ECHIPID2 = 0x2001,
+	.ECHIPVER = 0x2002,
+	.ECDEBUG = 0x2003,
+	.EXT_FAN_CUR_POINT = 0xC5a0,
+	.EXT_FAN_POINTS_SIZE = 0xC5a0,
+	.EXT_FAN1_BASE = 0xcf02, // cpu rpm fan base
+	.EXT_FAN2_BASE = 0xcf3e, // gpu rpm fan base
+	.EXT_FAN_ACC_BASE = 0xC5a0,
+	.EXT_FAN_DEC_BASE = 0xC5a0,
+	.EXT_CPU_TEMP = 0xcf01, // cpu temp max base
+	.EXT_CPU_TEMP_HYST = 0xcf00, // cpu temp min base
+	.EXT_GPU_TEMP = 0xcf3d, // gpu temp max base
+	.EXT_GPU_TEMP_HYST = 0xcf3c, // gpu temp min base
+	.EXT_VRM_TEMP = 0xcf79, // IC max temp base
+	.EXT_VRM_TEMP_HYST = 0xcf78, // IC min temp base
+	.EXT_FAN1_RPM_LSB = 0xC5a0, // unused: fan RPM read through WMI3
+	.EXT_FAN1_RPM_MSB = 0xC5a0,
+	.EXT_FAN2_RPM_LSB = 0xC5a0, // unused: fan RPM read through WMI3
+	.EXT_FAN2_RPM_MSB = 0xC5a0,
+	.EXT_MINIFANCURVE_ON_COOL = 0xC5a0,
+	.EXT_LOCKFANCONTROLLER = 0xC5a0,
+	.EXT_CPU_TEMP_INPUT = 0xC5a0,
+	.EXT_GPU_TEMP_INPUT = 0xC5a0,
+	.EXT_IC_TEMP_INPUT = 0xC5a0,
+	.EXT_POWERMODE = 0xc40a,
+	.EXT_FAN1_TARGET_RPM = 0xC5a0,
+	.EXT_FAN2_TARGET_RPM = 0xC5a0,
+	.EXT_MAXIMUMFANSPEED = 0xC5a0,
+	.EXT_WHITE_KEYBOARD_BACKLIGHT = 0xC5a0
 };
 
 static const struct model_config model_v0 = {
@@ -989,6 +1029,27 @@ static const struct model_config model_necn = {
 	.ramio_size = 0x600
 };
 
+// LOQ 15IAX9 (83GS), BIOS NECN
+static const struct model_config model_necn_83gs = {
+	.registers = &ec_register_offsets_loq_83gs,
+	.check_embedded_controller_id = true,
+	.embedded_controller_id = 0x8227,
+	.memoryio_physical_ec_start = 0xC400,
+	.memoryio_size = 0x300,
+	.has_minifancurve = false,
+	.has_custom_powermode = true,
+	.access_method_powermode = ACCESS_METHOD_WMI,
+	.access_method_keyboard = ACCESS_METHOD_WMI2,
+	.access_method_fanspeed = ACCESS_METHOD_WMI3,
+	.access_method_temperature = ACCESS_METHOD_WMI3,
+	.access_method_fancurve = ACCESS_METHOD_EC3,
+	.access_method_fanfullspeed = ACCESS_METHOD_WMI3,
+	.acpi_check_dev = false,
+	.ramio_physical_start = 0xFE0B0F00,
+	.ramio_size = 0x600,
+	.ec3_cmdr_table = true
+};
+
 static const struct dmi_system_id denylist[] = { {} };
 
 static const struct dmi_system_id optimistic_allowlist[] = {
@@ -1336,6 +1397,16 @@ static const struct dmi_system_id optimistic_allowlist[] = {
 			DMI_MATCH(DMI_BIOS_VERSION, "LZCN"),
 		},
 		.driver_data = (void *)&model_lzcn
+	},
+	{
+		// LOQ 15IAX9 (83GS)
+		.ident = "NECN 83GS",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "83GS"),
+			DMI_MATCH(DMI_BIOS_VERSION, "NECN"),
+		},
+		.driver_data = (void *)&model_necn_83gs
 	},
 	{
 		// e.g. LOQ 15IRX9
@@ -3087,32 +3158,63 @@ static int ec_write_fancurve_ideapad(struct ecram *ecram,
 }
 
 #define FANCURVESIZE_LOQ 10
+#define LOQ_CMDR_ADDR 0xcfb6
 
 static int ec_read_fancurve_loq(struct ecram *ecram,
 				    const struct model_config *model,
 				    struct fancurve *fancurve)
 {
 	size_t i = 0;
-	size_t struct_offset = 3; // {cpu_temp: u8, rpm: u8, gpu_temp?: u8}
 
-	for (i = 0; i < FANCURVESIZE_LOQ; ++i) {
-		struct fancurve_point *point = &fancurve->points[i];
+	if (model->ec3_cmdr_table) {
+		size_t struct_offset_ecramsys = 6;
 
-		point->rpm1_raw =
-			ecram_read(ecram, model->registers->EXT_FAN1_BASE + (i * struct_offset));
-		point->rpm2_raw =
-			ecram_read(ecram, model->registers->EXT_FAN2_BASE + (i * struct_offset));
+		for (i = 0; i < FANCURVESIZE_LOQ; ++i) {
+			struct fancurve_point *point = &fancurve->points[i];
+			size_t sys = i * struct_offset_ecramsys;
 
-		point->accel = 0;
-		point->decel = 0;
-		point->cpu_max_temp_celsius =
-			ecram_read(ecram, model->registers->EXT_CPU_TEMP + (i * struct_offset));
-		point->gpu_max_temp_celsius =
-			ecram_read(ecram, model->registers->EXT_GPU_TEMP + (i * struct_offset));
-		point->cpu_min_temp_celsius = 0;
-		point->gpu_min_temp_celsius = 0;
-		point->ic_max_temp_celsius = 0;
-		point->ic_min_temp_celsius = 0;
+			point->rpm1_raw =
+				ecram_read(ecram, model->registers->EXT_FAN1_BASE + sys);
+			point->rpm2_raw =
+				ecram_read(ecram, model->registers->EXT_FAN2_BASE + sys);
+
+			point->accel = 0;
+			point->decel = 0;
+			point->cpu_max_temp_celsius =
+				ecram_read(ecram, model->registers->EXT_CPU_TEMP + sys);
+			point->cpu_min_temp_celsius =
+				ecram_read(ecram, model->registers->EXT_CPU_TEMP_HYST + sys);
+			point->gpu_max_temp_celsius =
+				ecram_read(ecram, model->registers->EXT_GPU_TEMP + sys);
+			point->gpu_min_temp_celsius =
+				ecram_read(ecram, model->registers->EXT_GPU_TEMP_HYST + sys);
+			point->ic_max_temp_celsius =
+				ecram_read(ecram, model->registers->EXT_VRM_TEMP + sys);
+			point->ic_min_temp_celsius =
+				ecram_read(ecram, model->registers->EXT_VRM_TEMP_HYST + sys);
+		}
+	} else {
+		size_t struct_offset = 3; // {cpu_temp: u8, rpm: u8, gpu_temp?: u8}
+
+		for (i = 0; i < FANCURVESIZE_LOQ; ++i) {
+			struct fancurve_point *point = &fancurve->points[i];
+
+			point->rpm1_raw =
+				ecram_read(ecram, model->registers->EXT_FAN1_BASE + (i * struct_offset));
+			point->rpm2_raw =
+				ecram_read(ecram, model->registers->EXT_FAN2_BASE + (i * struct_offset));
+
+			point->accel = 0;
+			point->decel = 0;
+			point->cpu_max_temp_celsius =
+				ecram_read(ecram, model->registers->EXT_CPU_TEMP + (i * struct_offset));
+			point->gpu_max_temp_celsius =
+				ecram_read(ecram, model->registers->EXT_GPU_TEMP + (i * struct_offset));
+			point->cpu_min_temp_celsius = 0;
+			point->gpu_min_temp_celsius = 0;
+			point->ic_max_temp_celsius = 0;
+			point->ic_min_temp_celsius = 0;
+		}
 	}
 
 	fancurve->size = FANCURVESIZE_LOQ;
@@ -3130,26 +3232,64 @@ static int ec_write_fancurve_loq(struct ecram *ecram,
 	size_t i;
 	int valr1;
 	int valr2;
-	size_t struct_offset = 3; // {cpu_temp: u8, rpm: u8, gpu_temp?: u8}
 
-	for (i = 0; i < FANCURVESIZE_LOQ; ++i) {
-		const struct fancurve_point *point = &fancurve->points[i];
+	if (model->ec3_cmdr_table) {
+		u8 cmrd;
+		size_t struct_offset_ecramsys = 6;
 
-		ecram_write(ecram, model->registers->EXT_FAN1_BASE + (i * struct_offset),
-			    point->rpm1_raw);
-		valr1 = ecram_read(ecram, model->registers->EXT_FAN1_BASE + (i * struct_offset));
-		ecram_write(ecram, model->registers->EXT_FAN2_BASE + (i * struct_offset),
-			    point->rpm2_raw);
-		valr2 = ecram_read(ecram, model->registers->EXT_FAN2_BASE + (i * struct_offset));
-		if (valr1 != point->rpm1_raw || valr2 != point->rpm2_raw)
-			return -EIO;
+		for (i = 0; i < FANCURVESIZE_LOQ; ++i) {
+			const struct fancurve_point *point = &fancurve->points[i];
+			size_t sys = i * struct_offset_ecramsys;
 
-		// write to memory and repeat 8 bytes later again
-		ecram_write(ecram, model->registers->EXT_CPU_TEMP + (i * struct_offset),
-			    point->cpu_max_temp_celsius);
-		// write to memory and repeat 8 bytes later again
-		ecram_write(ecram, model->registers->EXT_GPU_TEMP + (i * struct_offset),
-			    point->gpu_max_temp_celsius);
+			ecram_write(ecram, model->registers->EXT_FAN1_BASE + sys,
+				    point->rpm1_raw);
+			valr1 = ecram_read(ecram, model->registers->EXT_FAN1_BASE + sys);
+			ecram_write(ecram, model->registers->EXT_FAN2_BASE + sys,
+				    point->rpm2_raw);
+			valr2 = ecram_read(ecram, model->registers->EXT_FAN2_BASE + sys);
+			if (valr1 != point->rpm1_raw || valr2 != point->rpm2_raw)
+				return -EIO;
+
+			ecram_write(ecram, model->registers->EXT_CPU_TEMP + sys,
+				    point->cpu_max_temp_celsius);
+			ecram_write(ecram, model->registers->EXT_CPU_TEMP_HYST + sys,
+				    point->cpu_min_temp_celsius);
+			ecram_write(ecram, model->registers->EXT_GPU_TEMP + sys,
+				    point->gpu_max_temp_celsius);
+			ecram_write(ecram, model->registers->EXT_GPU_TEMP_HYST + sys,
+				    point->gpu_min_temp_celsius);
+			ecram_write(ecram, model->registers->EXT_VRM_TEMP + sys,
+				    point->ic_max_temp_celsius);
+			ecram_write(ecram, model->registers->EXT_VRM_TEMP_HYST + sys,
+				    point->ic_min_temp_celsius);
+		}
+
+		// Commit updated fan table to EC
+		cmrd = ecram_read(ecram, LOQ_CMDR_ADDR);
+		cmrd |= (1 << 4);
+		ecram_write(ecram, LOQ_CMDR_ADDR, cmrd);
+	} else {
+		size_t struct_offset = 3; // {cpu_temp: u8, rpm: u8, gpu_temp?: u8}
+
+		for (i = 0; i < FANCURVESIZE_LOQ; ++i) {
+			const struct fancurve_point *point = &fancurve->points[i];
+
+			ecram_write(ecram, model->registers->EXT_FAN1_BASE + (i * struct_offset),
+				    point->rpm1_raw);
+			valr1 = ecram_read(ecram, model->registers->EXT_FAN1_BASE + (i * struct_offset));
+			ecram_write(ecram, model->registers->EXT_FAN2_BASE + (i * struct_offset),
+				    point->rpm2_raw);
+			valr2 = ecram_read(ecram, model->registers->EXT_FAN2_BASE + (i * struct_offset));
+			if (valr1 != point->rpm1_raw || valr2 != point->rpm2_raw)
+				return -EIO;
+
+			// write to memory and repeat 8 bytes later again
+			ecram_write(ecram, model->registers->EXT_CPU_TEMP + (i * struct_offset),
+				    point->cpu_max_temp_celsius);
+			// write to memory and repeat 8 bytes later again
+			ecram_write(ecram, model->registers->EXT_GPU_TEMP + (i * struct_offset),
+				    point->gpu_max_temp_celsius);
+		}
 	}
 
 	return 0;
@@ -4622,8 +4762,21 @@ static ssize_t fancurve_store(struct device *dev,
 		prev_rpm = max(rpm1, rpm2);
 		fc.points[i].cpu_max_temp_celsius = cpu;
 		fc.points[i].gpu_max_temp_celsius = gpu;
+		/*
+		 * The 83GS EC3 table expects a hysteresis floor per point. Only
+		 * this atomic write fills it; single-point hwmon autopoint writes
+		 * leave the min temps as read from the EC.
+		 */
+		if (priv->conf->ec3_cmdr_table) {
+			fc.points[i].cpu_min_temp_celsius = (i == 0) ? 0 : (cpu > 3 ? cpu - 3 : 0);
+			fc.points[i].gpu_min_temp_celsius = (i == 0) ? 0 : (gpu > 3 ? gpu - 3 : 0);
+		}
 		fc.points[i].rpm1_raw = rpm1 / 100;
 		fc.points[i].rpm2_raw = rpm2 / 100;
+	}
+	if (prev_rpm < 100) {
+		err = -EINVAL;
+		goto out;
 	}
 
 	err = write_fancurve(priv, &fc, false);

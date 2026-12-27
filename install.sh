@@ -2,7 +2,7 @@
 set -e
 [ "$(id -u)" = 0 ] || exec pkexec "$(readlink -f "$0")" "$@"
 cd "$(dirname "$(readlink -f "$0")")"
-V=1.1
+V=1.2
 
 for old in $(dkms status 2>/dev/null | awk -F'[/,:]' '/^lenovolegionlinux\//{print $2}' | sort -u); do
 	dkms remove -m lenovolegionlinux -v "$old" --all || true
